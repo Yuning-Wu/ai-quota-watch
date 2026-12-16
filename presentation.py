@@ -1,7 +1,6 @@
 """Compact, line-oriented notifications for text and card adapters."""
 
 from datetime import datetime
-from itertools import groupby
 
 from news import BJ, local
 
@@ -20,49 +19,56 @@ def short_time(ts):
     return datetime.fromtimestamp(ts, BJ).strftime("%m/%d %H:%M") if ts else "待定"
 
 
-def quota_table(rows):
-    lines = []
-    for group, items in groupby(rows, key=lambda row: row[0]):
-        values = list(items)
-        lines.append(group_name(group))
-        if (
-            len(values) == 2
-            and {row[1] for row in values} == {"weekly", "5h"}
-            and values[0][2:] == values[1][2:]
-            and not values[0][3]
-        ):
-            lines.append(f"周 / 5 小时 | {percent(values[0][2])} | 待定")
-            continue
-        for _, period, pct, end in values:
-            label = "周额度" if period == "weekly" else "5 小时"
-            lines.append(f"{label} | {percent(pct)} | {short_time(end)}")
-    return "\n".join(lines)
-
-
 def digest(groups, credits, now, issues=(), signals=(), snapshot=None):
-    parts = ["AI 额度一览", "周期 | 剩余 | 刷新时间"]
-    for rows in groups.values():
-        if rows:
-            parts.append(quota_table(rows))
-    if not groups:
-        parts = ["AI 额度一览", "暂时无法读取账户额度"]
-    notes = []
-    if credits is not None:
-        notes.append(f"重置卡 {credits['count']} 张")
-        expiries = [e for _, e in credits["cards"] if e and e > now]
-        if expiries:
-            notes.append(f"最早到期 {short_time(min(expiries))}")
-    if not signals and not any("公开预告" in name for name in issues):
-        notes.append("暂无临时刷新预告")
-    if notes:
-        parts.append(" · ".join(notes))
+    rows = []
+    for readings in groups.values():
+        for group, period, pct, end in readings:
+            if period != "weekly":
+                continue
+            model = (
+                group_name(group)
+                .removeprefix("Antigravity · ")
+                .removeprefix("ChatGPT / ")
+            )
+            when = short_time(end) if end else "时间未知"
+            rows.append(f"{model} | {percent(pct)} | {when}")
+    parts = ["AI 额度一览"]
+    if rows:
+        parts.extend(["模型 | 周剩余 | 下次刷新", *rows])
+    else:
+        parts.append("暂时无法读取周额度")
+
+    unavailable = [
+        name.removesuffix(" 公开预告") for name in issues if name.endswith(" 公开预告")
+    ]
     for title, url in signals:
-        parts.extend([title, url])
-    if issues:
-        parts.append("暂不可用  " + "、".join(issues))
+        parts.extend(["官方刷新预告 | " + title, url])
+    if not signals and not unavailable:
+        parts.append("官方刷新预告 | 暂未发现额外刷新")
+    if unavailable:
+        status = "、".join(unavailable) + " 预告源暂不可用"
+        if not signals and len(unavailable) == 1:
+            other = "Codex" if unavailable[0] == "Antigravity" else "Antigravity"
+            status = f"{other} 暂未发现 · {status}"
+        parts.append("官方刷新预告 | " + status)
+
+    if credits is None:
+        status = "暂时无法查询"
+    else:
+        status = f"可用 {credits['count']} 张"
+        if credits["count"]:
+            expiries = [e for _, e in credits["cards"] if e and e > now]
+            if expiries:
+                status += f" · 最早到期 {short_time(min(expiries))}"
+            if len(expiries) < credits["count"]:
+                status += " · 到期信息不全"
+    parts.append("Codex 重置卡 | " + status)
+    missing = [s for s in issues if not s.endswith(" 公开预告") and s != "重置卡"]
+    if missing:
+        parts.append("暂不可用  " + "、".join(missing))
     if snapshot:
         parts.append("Google 快照  " + short_time(snapshot))
-    parts.append(f"北京时间 {short_time(now)} · 周刷新前 24 小时、卡到期前 72 小时提醒")
+    parts.append(f"北京时间 {short_time(now)}")
     return "\n".join(parts)
 
 

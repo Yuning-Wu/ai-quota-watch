@@ -75,10 +75,14 @@ def card_alerts(info, now):
 
 
 def summary(rows):
-    return "\n".join(
-        f"{name} · {'周' if period == 'weekly' else '5 小时'}剩 {pct:.2f}% · "
-        + (local(end) + " 刷新" if end else "未返回刷新时间")
-        for name, period, pct, end in rows
+    return (
+        "\n".join(
+            f"{group_name(name)} · 周剩余 {percent(pct)} · "
+            + (local(end) + " 刷新" if end else "未返回刷新时间")
+            for name, period, pct, end in rows
+            if period == "weekly"
+        )
+        or "暂时无法读取周额度"
     )
 
 

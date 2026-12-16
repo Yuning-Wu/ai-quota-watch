@@ -151,19 +151,19 @@ def handle(state, failed, now, persist, notify):
     if now >= end:
         return notice(
             "expired",
-            f"{group} 免费预告源在 24 小时后仍未恢复。已停止 Apify，继续每 5 分钟检查免费源。",
+            f"备用查询已停止\n影响范围 | {group}\n免费源已中断 24 小时。\n仍会每 5 分钟检查恢复情况。",
         )
     try:
         secret = token()
     except ERRORS:
         return notice(
             "no-token",
-            f"{group} 免费预告源不可用，Apify 凭据缺失或权限不正确，未发起付费查询。请检查配置。",
+            f"免费预告源中断\n影响范围 | {group}\n备用查询 | 未启动\n请检查 Apify 凭据和文件权限。",
         )
 
     ok = notice(
         "start",
-        f"{group} 免费预告源不可用，启用 Apify，每小时最多一次。免费源恢复即停，最晚北京时间 {local(end)} 停止。",
+        f"免费预告源中断\n影响范围 | {group}\nApify 补查 | 每小时 1 次\n最晚停止 | {local(end)}\n免费源恢复即停 · 北京时间",
     )
     if incident["attempts"] < 24 and now >= state.get("next_paid", 0):
         # Reserve the slot before the network call. A crash or timeout can still incur a charge.
@@ -181,7 +181,7 @@ def handle(state, failed, now, persist, notify):
         ok = (
             notice(
                 "error",
-                f"{group} 的 Apify 备用查询失败。请检查 Token、套餐与服务状态。本小时不重复扣费查询。",
+                f"Apify 补查失败\n影响范围 | {group}\n本小时不再尝试。请检查 Token、套餐和服务状态。",
             )
             and ok
         )

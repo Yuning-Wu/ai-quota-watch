@@ -12,6 +12,7 @@ from pathlib import Path
 
 import fallback
 from news import SOURCES, get_feed, local
+from presentation import credit_message, digest, group_name, percent, weekly_message
 from providers import codex_usage, codex_windows, google_usage, read_snapshot
 
 ROOT = Path(
@@ -53,7 +54,7 @@ def weekly_alerts(rows, now):
             yield (
                 f"week:{group}:{int(reset)}",
                 reset,
-                f"周额度即将刷新 · {group}\n还剩 {remaining:.2f}%，北京时间 {local(reset)} 刷新。",
+                weekly_message(group, remaining, reset),
             )
 
 
@@ -63,10 +64,7 @@ def card_alerts(info, now):
             yield (
                 f"card:{card}:{int(expires)}",
                 expires,
-                (
-                    f"ChatGPT / Codex 重置卡即将过期\n北京时间 {local(expires)} 到期，"
-                    "请在用量设置中查看。\nhttps://chatgpt.com/settings/usage"
-                ),
+                credit_message(expires),
             )
     if len(info["cards"]) < info["count"]:
         yield (
@@ -137,7 +135,7 @@ def check(state, now, live=False, announce=False, report=False):
                 (
                     f"missing:{name}",
                     now + DAY,
-                    f"额度提醒 · {name} 连续 6 小时无法读取，请检查登录和网络。",
+                    f"额度查询异常\n来源 | {name}\n已连续 6 小时无法读取，请检查登录和网络。",
                 )
             )
 
@@ -180,6 +178,7 @@ def check(state, now, live=False, announce=False, report=False):
 
     account = refresh("Codex", read_openai, openai_due)
     all_rows = {}
+    info = None
     if account:
         all_rows["Codex"] = account["rows"]
         info = account["credits"]
@@ -227,10 +226,7 @@ def check(state, now, live=False, announce=False, report=False):
                     (
                         event,
                         until,
-                        "上次记录（"
-                        + local(seen)
-                        + "），当前无法复核，时间可能变化。\n"
-                        + body,
+                        body + "\n上次记录 " + local(seen) + "，当前无法复核。",
                     )
                 )
     for rows in all_rows.values():
@@ -238,14 +234,18 @@ def check(state, now, live=False, announce=False, report=False):
         events.extend(weekly_alerts(rows, now))
 
     unavailable = set()
+    signals = []
     for name, (url, parse, credit) in SOURCES.items():
         channel = name + " 公开预告"
         try:
             result = parse(get_feed(url, state, now), now)
             if result:
                 link, label, _ = result
-                weekly = summary(
-                    [r for r in all_rows.get(name, []) if r[1] == "weekly"]
+                signals.append((name + " · " + label, link))
+                weekly = "\n".join(
+                    f"{group_name(group).removeprefix('Antigravity · ')} 周剩余 | {percent(pct)}"
+                    for group, period, pct, _ in all_rows.get(name, [])
+                    if period == "weekly"
                 )
                 body = "\n".join(
                     s
@@ -278,8 +278,14 @@ def check(state, now, live=False, announce=False, report=False):
             (
                 "setup-v1",
                 now + 365 * DAY,
-                "AI 额度提醒已开启\n周刷新前 24 小时、重置卡到期前 72 小时提醒。\n"
-                + text,
+                digest(
+                    all_rows,
+                    info,
+                    now,
+                    failures,
+                    signals,
+                    google["time"] if google and google["device"] else None,
+                ),
             )
         )
     if live:

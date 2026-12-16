@@ -121,9 +121,10 @@ class Outage(unittest.TestCase):
     def test_both_providers_one_request_and_dedupe(self):
         def post(user, number, text):
             return {
-                "url": f"https://x.com/{user}/status/{number}",
-                "text": text,
-                "createdAt": formatdate(NOW - 120),
+                "username": user,
+                "id": str(number),
+                "full_text": text,
+                "created_at": formatdate(NOW - 120),
             }
 
         self.lookup.return_value = [
@@ -140,6 +141,19 @@ class Outage(unittest.TestCase):
 
 
 class Request(unittest.TestCase):
+    def test_native_tweet_url_and_retweet_filter(self):
+        item = {
+            "created_at": "Thu Jan 01 00:00:00 +0000 2026",
+            "username": "@ThSottiaux",
+            "id": 123,
+            "text": "Reset coming soon.",
+        }
+        now = 1767225600
+        result = fb.announcements([item], BOTH, now)
+        self.assertEqual(result[0][0], "https://x.com/thsottiaux/status/123")
+        item["is_retweet"] = True
+        self.assertEqual(fb.announcements([item], BOTH, now), [])
+
     @patch.object(fb, "HTTPSConnection")
     def test_price_and_query(self, client):
         conn = client.return_value
@@ -148,9 +162,12 @@ class Request(unittest.TestCase):
         self.assertEqual(fb.search(BOTH, "fixture"), [])
         conn.request.assert_called_once()
         url = conn.request.call_args.args[1]
-        self.assertIn("maxTotalChargeUsd=0.016", url)
+        self.assertIn("scrape.badger~twitter-tweets-scraper", url)
+        self.assertIn("maxTotalChargeUsd=0.006", url)
         self.assertNotIn("fixture", url)
         body = json.loads(conn.request.call_args.kwargs["body"])
-        self.assertEqual(len(body["searchTerms"]), 1)
-        self.assertIn("from:thsottiaux", body["searchTerms"][0])
-        self.assertIn("from:_mohansolo", body["searchTerms"][0])
+        self.assertEqual(body["mode"], "Advanced Search")
+        self.assertEqual(body["query_type"], "Latest")
+        self.assertEqual(body["max_results"], 40)
+        self.assertIn("from:thsottiaux", body["query"])
+        self.assertIn("from:_mohansolo", body["query"])

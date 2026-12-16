@@ -29,7 +29,7 @@ python3 watch.py
 
 - 免费源请求失败、数据过期或格式失效时通知。没有新预告、个人账户查询失败均不会触发付费。
 - 免费源每 5 分钟继续检查。把当前失效来源对应的 X 账号合并成一条查询，最多返回 40 条。首次故障即可补查，之后每小时最多一次。按同一故障窗口计时，全部恢复即停。持续 24 小时未恢复也停止，并再次通知。不会自动延长。
-- 每个故障窗口最多 24 次，调用前先保存计数，超时也占用一次。使用 [Twitter Scraper Unlimited](https://apify.com/apidojo/twitter-scraper-lite)，向 [Apify API](https://docs.apify.com/api/v2/actor-run-sync-get-dataset-items-post) 提交每次 0.016 美元的费用上限。额度不足、价格变动或套餐受限可能导致补查失败。无凭据和查询失败均有通知。
+- 每个故障窗口最多 24 次，调用前先保存计数，超时也占用一次。使用 [X Tweet Scraper](https://apify.com/scrape.badger/twitter-tweets-scraper)，向 [Apify API](https://docs.apify.com/api/v2/actor-run-sync-get-dataset-items-post) 提交每次 0.006 美元的费用上限（24 次合计 0.144 美元）。额度不足、价格变动或套餐受限可能导致补查失败。无凭据和查询失败均有通知。
 - 仅搜索公开帖子，账号用量和通知配置不发送到 Apify。帖子匹配采用规则，结合 Lark 等自定义适配器按原帖链接去重。
 
 ## 私有通知适配器

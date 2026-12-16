@@ -12,7 +12,7 @@ from news import local, preview
 HOUR = 3600
 DAY = 24 * HOUR
 TOKEN = Path.home() / ".config/ai-quota-watch/apify.token"
-ACTOR = "/v2/actors/apidojo~twitter-scraper-lite/run-sync-get-dataset-items"
+ACTOR = "/v2/actors/scrape.badger~twitter-tweets-scraper/run-sync-get-dataset-items"
 AUTHORS = {
     "Codex": ("thsottiaux",),
     "Antigravity": ("_mohansolo", "_anshulr", "antigravity", "googleaidevs"),
@@ -33,16 +33,17 @@ def search(names, token):
     authors = [author for name in sorted(names) for author in AUTHORS[name]]
     query = " OR ".join("from:" + author for author in authors)
     payload = {
-        "searchTerms": [f"({query}) -filter:retweets"],
-        "sort": "Latest",
-        "maxItems": 40,
+        "mode": "Advanced Search",
+        "query": f"({query}) -is:retweet",
+        "query_type": "Latest",
+        "max_results": 40,
     }
     # Single POST, no redirects or automatic retries. Never put the token in a URL.
     conn = HTTPSConnection("api.apify.com", timeout=75)
     try:
         conn.request(
             "POST",
-            ACTOR + "?timeout=60&maxTotalChargeUsd=0.016&restartOnError=false",
+            ACTOR + "?timeout=60&maxTotalChargeUsd=0.006&restartOnError=false",
             body=json.dumps(payload).encode(),
             headers={
                 "Authorization": "Bearer " + token,
@@ -64,26 +65,25 @@ def announcements(items, names, now):
     by_name = {name: [] for name in names}
     utc = dt.timezone.utc
     for item in items:
-        if item.get("noResults") or item.get("isRetweet"):
+        if item.get("is_retweet"):
             continue
         if item.get("error"):
             raise ValueError("search error")
-        url = item.get("url") or item.get("twitterUrl") or ""
-        matched = re.fullmatch(r"https://(?:x|twitter)\.com/(\w+)/status/(\d+)", url)
-        if not matched:
-            raise ValueError("missing post URL")
-        user = matched[1].lower()
+        user = item["username"].lstrip("@").lower()
+        post_id = str(item["id"])
+        if not re.fullmatch(r"[0-9]+", post_id):
+            raise ValueError("invalid post identifier")
         for name, posts in by_name.items():
             if user not in AUTHORS[name]:
                 continue
-            created = item["createdAt"]
+            created = item["created_at"]
             try:
                 when = parsedate_to_datetime(created)
             except ValueError:
                 when = dt.datetime.fromisoformat(created.replace("Z", "+00:00"))
             if when.tzinfo is None:
                 when = when.replace(tzinfo=utc)
-            text = item["text"]
+            text = item.get("full_text") or item["text"]
             if (
                 name == "Antigravity"
                 and user == "googleaidevs"
@@ -92,7 +92,7 @@ def announcements(items, names, now):
                 continue
             posts.append(
                 {
-                    "url": f"https://x.com/{user}/status/{matched[2]}",
+                    "url": f"https://x.com/{user}/status/{post_id}",
                     "text": text,
                     "at": when.astimezone(utc).isoformat(),
                 }

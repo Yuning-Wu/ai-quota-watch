@@ -10,6 +10,7 @@ import time
 from http.client import HTTPException
 from pathlib import Path
 
+import fallback
 from news import SOURCES, get_feed, local
 from providers import codex_usage, codex_windows, google_usage, read_snapshot
 
@@ -236,6 +237,7 @@ def check(state, now, live=False, announce=False, report=False):
         lines.append(summary(rows))
         events.extend(weekly_alerts(rows, now))
 
+    unavailable = set()
     for name, (url, parse, credit) in SOURCES.items():
         channel = name + " 公开预告"
         try:
@@ -262,7 +264,9 @@ def check(state, now, live=False, announce=False, report=False):
                 lines.append(name + " 暂无明确预告")
             down.pop(channel, None)
         except READ_ERRORS:
-            fail(channel)
+            down.setdefault(channel, now)
+            failures.append(channel)
+            unavailable.add(name)
             lines.append(channel + " 暂不可用")
 
     state["last_check"] = now
@@ -280,7 +284,15 @@ def check(state, now, live=False, announce=False, report=False):
         )
     if live:
         save(state)
-        return deliver(state, events, now, send, save)
+        news_ok = fallback.handle(
+            state,
+            unavailable,
+            now,
+            save,
+            lambda batch: deliver(state, batch, now, send, save),
+        )
+        save(state)
+        return deliver(state, events, now, send, save) and news_ok
     for _, _, body in events:
         print(body)
     return not failures
@@ -317,6 +329,23 @@ def main():
                 if value.get("device"):
                     print("设备快照")
             print("待恢复", list(state.get("failures", {})))
+            try:
+                fallback.token()
+                print("Apify 凭据已配置（不验证计费权限）")
+            except fallback.ERRORS:
+                print("Apify 凭据未配置或文件权限不正确")
+            incident = state.get("outage")
+            if incident:
+                print(
+                    "故障开始",
+                    local(incident["since"]),
+                    "备用查询已尝试",
+                    incident["attempts"],
+                    "次，截止",
+                    local(incident["since"] + DAY),
+                )
+            else:
+                print("Apify 备用查询未启动")
             return
         live = args.run or args.announce
         if not check(state, time.time(), live, args.announce, not live):

@@ -61,12 +61,14 @@ def window(text, posted):
     return end.timestamp(), "预计北京时间" + local(end.timestamp()) + suffix + "刷新"
 
 
-def preview(feed, now):
+def preview(feed, now, *, authors=("thsottiaux",), max_age=3600):
     if (
         feed.get("stale") is not False
         or not -300 <= now - stamp(feed["fetched_at"]) <= 1800
     ):
         raise ValueError("公开数据已过期")
+    if not isinstance(feed["tweets"], list) or not isinstance(feed["events"], list):
+        raise TypeError("invalid feed")
     last = max(
         (
             stamp(e["announced_at"])
@@ -92,7 +94,7 @@ def preview(feed, now):
         ):
             continue
         if not re.search(
-            r"\b(reset(?:ting|ing|s)?\b.{0,55}\b(lands|landing|coming|tomorrow|soon|tonight|later|by|within|in (?:a|the|\d+))|(?:we will|we'll|will|going to|tomorrow,? we)\s+(?:be )?reset(?:ting|ing)?|limits will (?:be )?reset)\b",
+            r"\b(reset(?:ting|ing|s)?\b.{0,55}\b(lands|landing|coming|after|tomorrow|soon|tonight|later|by|within|in (?:a|the|\d+))|(?:we will|we'll|will|going to|tomorrow,? we)\s+(?:be )?reset(?:ting|ing)?|limits will (?:be )?reset)\b",
             msg,
         ):
             if re.search(
@@ -103,13 +105,14 @@ def preview(feed, now):
         end, label = window(msg, ts)
         if end and end <= now:
             continue
-        if not end and now - ts > 3600:
+        if not end and now - ts > max_age:
             continue
         url = post["url"]
-        if not re.fullmatch(r"https://x\.com/thsottiaux/status/\d+", url):
+        match = re.fullmatch(r"https://x\.com/(\w+)/status/\d+", url)
+        if not match or match[1] not in authors:
             continue
         quote = re.sub(r"https?://\S+", "", msg).strip()
-        return url, label or "Tibo 提到即将刷新，时间请核对原帖", quote
+        return url, label or "团队提到即将刷新，时间请核对原帖", quote
 
 
 def google_preview(feed, now):
@@ -117,8 +120,10 @@ def google_preview(feed, now):
         raise ValueError("Google 预告数据过期")
     data = feed["data"]
     event = data["scheduled_reset"]
-    if not event or event["status"] != "scheduled":
+    if event is None:
         return None
+    if event["status"] != "scheduled":
+        raise ValueError("unknown status")
     announced = stamp(event["announced_at"])
     last = data.get("latest_reset") or {}
     if announced > now + 300 or (last and announced <= stamp(last["announced_at"])):

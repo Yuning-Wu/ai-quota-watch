@@ -7,7 +7,8 @@
 | 常规周刷新 | 每个有刷新时间的额度组进入最后 24 小时，余额为 0 或 100% 也提醒 |
 | 重置卡 | 每张可用卡进入最后 72 小时。接口缺少卡片详情时提醒检查 |
 | 临时刷新 | [codex-reset.com](https://codex-reset.com/) 的公开帖子符合预告规则，或 [AGY Resets](https://agyresets.com/) 返回明确的 scheduled_reset |
-| 查询异常 | 同一来源连续 6 小时不可用后提醒，每天最多一次 |
+| 免费预告源失效 | 通知一次，持续 24 小时未恢复时再次通知 |
+| 账户查询异常 | 同一来源连续 6 小时不可用后提醒，每天最多一次 |
 
 程序每 5 分钟执行一次，正常情况下账户数据缓存 15 分钟。首次进入提醒窗口即发送，失败会重试。没有给出时间的额度组只显示余额。账户暂不可用时，周提醒会注明上次记录时间，避免把缓存说成实时情况。离线期间可能延迟或错过提醒。临时预告依赖第三方数据及英文措辞，存在漏报和误报。
 
@@ -21,6 +22,15 @@ python3 watch.py
 ```
 
 可用 CODEX_BIN、AGY_BIN 指定绝对路径，用 CODEX_HOME 选择已登录的资料目录。默认从 PATH 查找程序。可选的 WATCH_GOOGLE_SNAPSHOT 指向本机受保护的 JSON 文件，只有在 Google CLI 不可用时读取。文件包含 Unix 秒时间 as_of 和 rows 数组，每行依次为组名、周期（weekly 或 5h）、剩余百分比和下次重置的 Unix 秒或 null。超过一小时的快照不会作为新读数使用。
+
+## 可选的 Apify 备用查询
+
+默认无需 Apify。只在确实需要自动付费补查时，把有相应权限的 API Token 存为 <code>~/.config/ai-quota-watch/apify.token</code>，文件权限设为 600。请勿提交凭据。普通检查和 <code>--inspect</code> 不启动 Actor。运行 <code>--run</code> 或 <code>--announce</code> 时适用以下规则。
+
+- 免费源请求失败、数据过期或格式失效时通知。没有新预告、个人账户查询失败均不会触发付费。
+- 免费源每 5 分钟继续检查。把当前失效来源对应的 X 账号合并成一条查询，最多返回 40 条。首次故障即可补查，之后每小时最多一次。按同一故障窗口计时，全部恢复即停。持续 24 小时未恢复也停止，并再次通知。不会自动延长。
+- 每个故障窗口最多 24 次，调用前先保存计数，超时也占用一次。使用 [Twitter Scraper Unlimited](https://apify.com/apidojo/twitter-scraper-lite)，向 [Apify API](https://docs.apify.com/api/v2/actor-run-sync-get-dataset-items-post) 提交每次 0.016 美元的费用上限。额度不足、价格变动或套餐受限可能导致补查失败。无凭据和查询失败均有通知。
+- 仅搜索公开帖子，账号用量和通知配置不发送到 Apify。帖子匹配采用规则，结合 Lark 等自定义适配器按原帖链接去重。
 
 ## 私有通知适配器
 

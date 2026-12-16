@@ -4,6 +4,7 @@ import json
 import unittest
 from email.utils import formatdate
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 import fallback as fb
 import watch
@@ -33,6 +34,25 @@ class Outage(unittest.TestCase):
         result = fb.handle(self.state, names, now, self.persist, notify)
         self.state = json.loads(json.dumps(self.state))
         return result
+
+    def test_short_notice_and_recovery(self):
+        self.poll(0, {"Antigravity"})
+        self.assertEqual(
+            self.sender.call_args.args[1],
+            "免费预告查询失败\n影响范围 | Antigravity\nApify 补查 | 每小时最多 1 次",
+        )
+        self.poll(300, set())
+        self.assertNotIn("outage", self.state)
+        self.lookup.assert_called_once()
+
+    def test_log_category_never_includes_request_or_response(self):
+        self.assertEqual(
+            watch.feed_error(HTTPError("private", 503, "body", {}, None)), "HTTP 503"
+        )
+        self.assertEqual(
+            watch.feed_error(URLError(TimeoutError("private"))), "TimeoutError"
+        )
+        self.assertEqual(watch.feed_error(ValueError("private")), "ValueError")
 
     def test_limit_survives_restarts_and_does_not_renew(self):
         for elapsed in range(0, fb.DAY, 300):

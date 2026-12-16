@@ -14,6 +14,10 @@ BJ = ZoneInfo("Asia/Shanghai")
 PT = ZoneInfo("America/Los_Angeles")
 
 
+class StaleFeed(ValueError):
+    """The feed timestamp or freshness flag is outside our accepted range."""
+
+
 def local(ts):
     return dt.datetime.fromtimestamp(ts, BJ).strftime("%m月%d日 %H:%M")
 
@@ -66,7 +70,7 @@ def preview(feed, now, *, authors=("thsottiaux",), max_age=3600):
         feed.get("stale") is not False
         or not -300 <= now - stamp(feed["fetched_at"]) <= 1800
     ):
-        raise ValueError("公开数据已过期")
+        raise StaleFeed("公开数据已过期")
     if not isinstance(feed["tweets"], list) or not isinstance(feed["events"], list):
         raise TypeError("invalid feed")
     last = max(
@@ -117,7 +121,7 @@ def preview(feed, now, *, authors=("thsottiaux",), max_age=3600):
 
 def google_preview(feed, now):
     if not -300 <= now - stamp(feed["meta"]["generated_at"]) <= 1800:
-        raise ValueError("Google 预告数据过期")
+        raise StaleFeed("Google 预告数据过期")
     data = feed["data"]
     event = data["scheduled_reset"]
     if event is None:

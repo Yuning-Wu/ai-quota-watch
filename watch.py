@@ -9,6 +9,7 @@ import subprocess
 import time
 from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 import fallback
 from news import SOURCES, get_feed, local
@@ -30,6 +31,15 @@ READ_ERRORS = (
     AttributeError,
     IndexError,
 )
+
+
+def feed_error(error):
+    """Log only the failure category, never request URLs or response text."""
+    if isinstance(error, HTTPError):
+        return f"HTTP {error.code}"
+    if isinstance(error, URLError) and isinstance(error.reason, Exception):
+        return type(error.reason).__name__
+    return type(error).__name__
 
 
 def key(value):
@@ -241,6 +251,7 @@ def check(state, now, live=False, announce=False, report=False):
     signals = []
     for name, (url, parse, credit) in SOURCES.items():
         channel = name + " 公开预告"
+        started = time.monotonic()
         try:
             result = parse(get_feed(url, state, now), now)
             if result:
@@ -267,7 +278,12 @@ def check(state, now, live=False, announce=False, report=False):
             else:
                 lines.append(name + " 暂无明确预告")
             down.pop(channel, None)
-        except READ_ERRORS:
+        except READ_ERRORS as error:
+            elapsed = time.monotonic() - started
+            print(
+                f"{channel} 查询失败 {feed_error(error)} 耗时 {elapsed:.2f}s",
+                flush=True,
+            )
             down.setdefault(channel, now)
             failures.append(channel)
             unavailable.add(name)

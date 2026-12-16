@@ -7,7 +7,7 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
-from news import local, preview
+from news import preview
 
 HOUR = 3600
 DAY = 24 * HOUR
@@ -158,12 +158,12 @@ def handle(state, failed, now, persist, notify):
     except ERRORS:
         return notice(
             "no-token",
-            f"免费预告源中断\n影响范围 | {group}\n备用查询 | 未启动\n请检查 Apify 凭据和文件权限。",
+            f"免费预告查询失败\n影响范围 | {group}\n备用查询 | 未启动\n请检查 Apify 凭据和文件权限。",
         )
 
     ok = notice(
         "start",
-        f"免费预告源中断\n影响范围 | {group}\nApify 补查 | 每小时 1 次\n最晚停止 | {local(end)}\n免费源恢复即停 · 北京时间",
+        f"免费预告查询失败\n影响范围 | {group}\nApify 补查 | 每小时最多 1 次",
     )
     if incident["attempts"] < 24 and now >= state.get("next_paid", 0):
         # Reserve the slot before the network call. A crash or timeout can still incur a charge.

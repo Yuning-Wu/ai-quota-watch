@@ -14,6 +14,10 @@ BJ = ZoneInfo("Asia/Shanghai")
 PT = ZoneInfo("America/Los_Angeles")
 
 
+class RetryLater(TimeoutError):
+    """Retry-After is still in effect. No request was made."""
+
+
 class StaleFeed(ValueError):
     """The feed timestamp or freshness flag is outside our accepted range."""
 
@@ -25,7 +29,7 @@ def local(ts):
 def get_feed(url, state, now):
     wait = state.setdefault("retry", {})
     if now < wait.get(url, 0):
-        raise TimeoutError("retry later")
+        raise RetryLater("retry later")
     req = urllib.request.Request(
         url, headers={"User-Agent": "AI-Quota-Watch/1.0 (personal quota monitor)"}
     )

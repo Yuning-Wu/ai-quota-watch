@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 import fallback
-from news import SOURCES, get_feed, local
+from news import SOURCES, RetryLater, get_feed, local
 from presentation import credit_message, digest, group_name, percent, weekly_message
 from providers import codex_usage, codex_windows, google_usage, read_snapshot
 
@@ -248,6 +248,7 @@ def check(state, now, live=False, announce=False, report=False):
         events.extend(weekly_alerts(rows, now))
 
     unavailable = set()
+    deferred = set()
     signals = []
     for name, (url, parse, credit) in SOURCES.items():
         channel = name + " 公开预告"
@@ -279,11 +280,14 @@ def check(state, now, live=False, announce=False, report=False):
                 lines.append(name + " 暂无明确预告")
             down.pop(channel, None)
         except READ_ERRORS as error:
-            elapsed = time.monotonic() - started
-            print(
-                f"{channel} 查询失败 {feed_error(error)} 耗时 {elapsed:.2f}s",
-                flush=True,
-            )
+            if isinstance(error, RetryLater):
+                deferred.add(name)
+            else:
+                elapsed = time.monotonic() - started
+                print(
+                    f"{channel} 查询失败 {feed_error(error)} 耗时 {elapsed:.2f}s",
+                    flush=True,
+                )
             down.setdefault(channel, now)
             failures.append(channel)
             unavailable.add(name)
@@ -316,6 +320,7 @@ def check(state, now, live=False, announce=False, report=False):
             now,
             save,
             lambda batch: deliver(state, batch, now, send, save),
+            deferred=deferred,
         )
         save(state)
         return deliver(state, events, now, send, save) and news_ok
@@ -355,6 +360,8 @@ def main():
                 if value.get("device"):
                     print("设备快照")
             print("待恢复", list(state.get("failures", {})))
+            for source, count in state.get("feed_streaks", {}).items():
+                print(source, "预告连续失败", count, "次")
             try:
                 fallback.token()
                 print("Apify 凭据已配置（不验证计费权限）")

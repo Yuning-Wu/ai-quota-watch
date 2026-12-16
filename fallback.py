@@ -9,6 +9,7 @@ from pathlib import Path
 
 from news import preview
 
+FAILURE_THRESHOLD = 3
 HOUR = 3600
 DAY = 24 * HOUR
 TOKEN = Path.home() / ".config/ai-quota-watch/apify.token"
@@ -128,8 +129,14 @@ def token():
     return secret
 
 
-def handle(state, failed, now, persist, notify):
-    """Retry delivery without repeating a paid query. The caller holds the state lock."""
+def handle(state, failed, now, persist, notify, *, deferred=()):
+    """Count only attempted checks. Successful feeds drop out of the streak map."""
+    previous = state.get("feed_streaks", {})
+    streaks = {
+        name: previous.get(name, 0) + (0 if name in deferred else 1) for name in failed
+    }
+    state["feed_streaks"] = streaks
+    failed = {name for name, count in streaks.items() if count >= FAILURE_THRESHOLD}
     if not failed:
         state.pop("outage", None)
         return True
@@ -137,6 +144,9 @@ def handle(state, failed, now, persist, notify):
     incident = state.setdefault("outage", {"since": now, "attempts": 0})
     start = incident["since"]
     end = start + DAY
+    # A second feed can qualify later without restarting the shared budget.
+    if failed.difference(incident.get("sources", ())):
+        incident["notice_since"] = now
     incident["sources"] = sorted(failed)
 
     def notice(kind, message):
@@ -153,17 +163,18 @@ def handle(state, failed, now, persist, notify):
             "expired",
             f"备用查询已停止\n影响范围 | {group}\n免费源已中断 24 小时。\n仍会每 5 分钟检查恢复情况。",
         )
+    notice_since = incident.get("notice_since", start)
     try:
         secret = token()
     except ERRORS:
         return notice(
-            "no-token",
-            f"免费预告查询失败\n影响范围 | {group}\n备用查询 | 未启动\n请检查 Apify 凭据和文件权限。",
+            f"no-token:{notice_since}",
+            f"免费预告连续 {FAILURE_THRESHOLD} 次查询失败\n影响范围 | {group}\n备用查询 | 未启动\n请检查 Apify 凭据和文件权限。",
         )
 
     ok = notice(
-        "start",
-        f"免费预告查询失败\n影响范围 | {group}\nApify 补查 | 每小时最多 1 次",
+        f"start:{notice_since}",
+        f"免费预告连续 {FAILURE_THRESHOLD} 次查询失败\n影响范围 | {group}\nApify 补查 | 每小时最多 1 次",
     )
     if incident["attempts"] < 24 and now >= state.get("next_paid", 0):
         # Reserve the slot before the network call. A crash or timeout can still incur a charge.

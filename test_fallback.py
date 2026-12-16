@@ -25,21 +25,80 @@ class Outage(unittest.TestCase):
         self.lookup = lookup.start()
         self.addCleanup(lookup.stop)
 
-    def poll(self, seconds, names=BOTH):
+    def poll(self, seconds, names=BOTH, *, deferred=()):
         now = NOW + seconds
 
         def notify(events):
             return watch.deliver(self.state, events, now, self.sender, self.persist)
 
-        result = fb.handle(self.state, names, now, self.persist, notify)
+        result = fb.handle(
+            self.state, names, now, self.persist, notify, deferred=deferred
+        )
         self.state = json.loads(json.dumps(self.state))
         return result
 
+    def first_two(self, names=BOTH):
+        self.poll(-600, names)
+        self.poll(-300, names)
+        self.sender.assert_not_called()
+        self.auth.assert_not_called()
+        self.lookup.assert_not_called()
+        self.assertNotIn("outage", self.state)
+
+    def test_success_resets_only_that_feed(self):
+        self.poll(0, {"Codex"})
+        self.poll(300)
+        self.poll(600, {"Antigravity"})
+        self.assertEqual(self.state["feed_streaks"], {"Antigravity": 2})
+        self.sender.assert_not_called()
+        self.lookup.assert_not_called()
+        self.poll(900)
+        self.lookup.assert_called_once_with({"Antigravity"}, "fixture")
+        self.assertEqual(self.state["outage"]["since"], NOW + 900)
+        self.poll(1200, {"Codex"})
+        self.assertNotIn("outage", self.state)
+        self.assertEqual(self.state["feed_streaks"], {"Codex": 2})
+        self.poll(1500, set())
+        self.assertEqual(self.state["feed_streaks"], {})
+
+    def test_retry_after_is_not_a_failed_attempt(self):
+        self.poll(0)
+        self.poll(300, deferred=BOTH)
+        self.poll(600, deferred=BOTH)
+        self.poll(900)
+        self.lookup.assert_not_called()
+        self.sender.assert_not_called()
+        self.poll(1200, deferred={"Codex"})
+        self.lookup.assert_called_once_with({"Antigravity"}, "fixture")
+        self.poll(1500, deferred=BOTH)
+        self.assertEqual(self.state["outage"]["sources"], ["Antigravity"])
+        self.assertEqual(self.sender.call_count, 1)
+
+    def test_second_feed_qualifies_without_an_extra_paid_call(self):
+        self.first_two({"Codex"})
+        self.poll(0, {"Codex"})
+        self.poll(300)
+        self.poll(600)
+        self.assertEqual(self.sender.call_count, 1)
+        self.assertEqual(self.state["outage"]["sources"], ["Codex"])
+        self.poll(900)
+        self.poll(1200)
+        self.assertEqual(self.sender.call_count, 2)
+        self.assertIn("Antigravity", self.sender.call_args.args[1])
+        self.assertEqual(self.state["outage"]["since"], NOW)
+        self.lookup.assert_called_once_with({"Codex"}, "fixture")
+        self.poll(3600)
+        self.lookup.assert_called_with(BOTH, "fixture")
+        self.assertEqual(self.lookup.call_count, 2)
+        self.poll(3900, {"Antigravity"})
+        self.assertEqual(self.sender.call_count, 2)
+
     def test_short_notice_and_recovery(self):
+        self.first_two({"Antigravity"})
         self.poll(0, {"Antigravity"})
         self.assertEqual(
             self.sender.call_args.args[1],
-            "免费预告查询失败\n影响范围 | Antigravity\nApify 补查 | 每小时最多 1 次",
+            "免费预告连续 3 次查询失败\n影响范围 | Antigravity\nApify 补查 | 每小时最多 1 次",
         )
         self.poll(300, set())
         self.assertNotIn("outage", self.state)
@@ -55,6 +114,7 @@ class Outage(unittest.TestCase):
         self.assertEqual(watch.feed_error(ValueError("private")), "ValueError")
 
     def test_limit_survives_restarts_and_does_not_renew(self):
+        self.first_two()
         for elapsed in range(0, fb.DAY, 300):
             self.poll(elapsed)
         self.assertEqual(self.lookup.call_count, 24)
@@ -68,11 +128,14 @@ class Outage(unittest.TestCase):
         self.assertNotIn("outage", self.state)
 
     def test_partial_and_full_recovery(self):
+        self.first_two()
         self.poll(0)
         self.poll(3600, {"Codex"})
         self.lookup.assert_called_with({"Codex"}, "fixture")
         self.poll(3900, set())
         self.poll(4200, {"Antigravity"})
+        self.poll(4500, {"Antigravity"})
+        self.poll(4800, {"Antigravity"})
         self.assertEqual(self.lookup.call_count, 2)
         self.poll(7200, {"Antigravity"})
         self.assertEqual(self.lookup.call_count, 3)
@@ -81,6 +144,7 @@ class Outage(unittest.TestCase):
         self.assertEqual(self.sender.call_count, 2)
 
     def test_no_secret_and_24h_reminder(self):
+        self.first_two()
         self.auth.side_effect = ValueError()
         self.poll(0)
         self.poll(300)
@@ -90,6 +154,8 @@ class Outage(unittest.TestCase):
         self.assertEqual(self.sender.call_count, 2)
 
     def test_timeout_and_retry(self):
+        self.first_two()
+
         def timeout(*_args):
             self.assertEqual(self.state["next_paid"], NOW + 3600)
             self.persist.assert_called_with(self.state)
@@ -105,6 +171,7 @@ class Outage(unittest.TestCase):
         self.assertNotIn("error", self.state["outage"])
 
     def test_notification_retries_without_paid_retry(self):
+        self.first_two()
         self.sender.side_effect = [OSError(), None]
         self.assertFalse(self.poll(0))
         self.assertTrue(self.poll(300))
@@ -131,14 +198,21 @@ class Outage(unittest.TestCase):
             patch.object(watch, "google_usage", side_effect=OSError()),
             patch.object(watch, "get_feed", side_effect=TimeoutError),
             patch.object(watch, "save"),
-            patch.object(watch, "send"),
+            patch.object(watch, "send") as send,
         ):
-            watch.check({}, NOW)
+            watch.check(self.state, NOW)
+            self.assertNotIn("feed_streaks", self.state)
+            watch.check(self.state, NOW + 300, True)
+            watch.check(self.state, NOW + 600, True)
+            send.assert_not_called()
             self.lookup.assert_not_called()
-            watch.check(self.state, NOW, True)
+            watch.check(self.state, NOW + 900, True)
+            send.assert_called_once()
         self.lookup.assert_called_once_with(BOTH, "fixture")
 
     def test_both_providers_one_request_and_dedupe(self):
+        self.first_two()
+
         def post(user, number, text):
             return {
                 "username": user,

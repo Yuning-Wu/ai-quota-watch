@@ -1,0 +1,327 @@
+"""One pass of the monitor. Run every five minutes via a systemd user timer."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import time
+from http.client import HTTPException
+from pathlib import Path
+
+from news import SOURCES, get_feed, local
+from providers import codex_usage, codex_windows, google_usage, read_snapshot
+
+ROOT = Path(
+    os.environ.get("WATCH_STATE_DIR", "~/.local/state/ai-quota-watch")
+).expanduser()
+STATE = ROOT / "state.json"
+DAY = 86400
+READ_ERRORS = (
+    ValueError,
+    KeyError,
+    TypeError,
+    OSError,
+    subprocess.SubprocessError,
+    HTTPException,
+    AttributeError,
+    IndexError,
+)
+
+
+def key(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:32]
+
+
+def card_data(result):
+    info = result.get("rateLimitResetCredits")
+    if not info or not isinstance(info.get("availableCount"), int):
+        raise ValueError("reset credit details unavailable")
+    rows = [
+        (key(str(c["id"])), c.get("expiresAt"))
+        for c in info.get("credits") or []
+        if c["status"] == "available"
+    ]
+    return {"count": info["availableCount"], "cards": rows}
+
+
+def weekly_alerts(rows, now):
+    for group, period, remaining, reset in rows:
+        if period == "weekly" and reset and 0 < reset - now <= DAY:
+            yield (
+                f"week:{group}:{int(reset)}",
+                reset,
+                f"周额度即将刷新 · {group}\n还剩 {remaining:.2f}%，北京时间 {local(reset)} 刷新。",
+            )
+
+
+def card_alerts(info, now):
+    for card, expires in info["cards"]:
+        if expires and 0 < expires - now <= 3 * DAY:
+            yield (
+                f"card:{card}:{int(expires)}",
+                expires,
+                (
+                    f"ChatGPT / Codex 重置卡即将过期\n北京时间 {local(expires)} 到期，"
+                    "请在用量设置中查看。\nhttps://chatgpt.com/settings/usage"
+                ),
+            )
+    if len(info["cards"]) < info["count"]:
+        yield (
+            "partial-card-list",
+            now + DAY,
+            "部分重置卡未返回到期信息，请查看用量设置。",
+        )
+
+
+def summary(rows):
+    return "\n".join(
+        f"{name} · {'周' if period == 'weekly' else '5 小时'}剩 {pct:.2f}% · "
+        + (local(end) + " 刷新" if end else "未返回刷新时间")
+        for name, period, pct, end in rows
+    )
+
+
+def send(event, body):
+    # The local hook selects the recipient and owns all messaging credentials.
+    hook = os.environ["WATCH_NOTIFY"]
+    subprocess.run(
+        [hook, key(event)],
+        input=body.encode(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=40,
+    )
+
+
+def save(state):
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.replace(STATE)
+
+
+def deliver(state, events, now, sender, persist):
+    sent = state.setdefault("sent", {})
+    for old in list(sent):
+        if sent[old] <= now:
+            del sent[old]
+    success = True
+    for event, until, body in events:
+        digest = key(event)
+        if digest in sent or until <= now:
+            continue
+        try:
+            sender(event, body)
+        except (OSError, KeyError, subprocess.SubprocessError):
+            print("Notification failed. Will retry.", flush=True)
+            success = False
+        else:
+            sent[digest] = until
+            persist(state)
+    return success
+
+
+def check(state, now, live=False, announce=False, report=False):
+    events, lines, failures = [], [], []
+    data = state.setdefault("quota", {})
+    down = state.setdefault("failures", {})
+
+    def fail(name):
+        failures.append(name)
+        since = down.setdefault(name, now)
+        if now - since >= 6 * 3600:
+            events.append(
+                (
+                    f"missing:{name}",
+                    now + DAY,
+                    f"额度提醒 · {name} 连续 6 小时无法读取，请检查登录和网络。",
+                )
+            )
+
+    def refresh(name, func, due):
+        cached = data.get(name)
+        if live and cached and now - cached["at"] < 900 and not due(cached["value"]):
+            return cached["value"]
+        try:
+            value = func()
+        except READ_ERRORS:
+            fail(name)
+            lines.append(name + " 本次无法读取")
+            return None
+        down.pop(name, None)
+        data[name] = {"at": now, "value": value}
+        return value
+
+    def near(rows):
+        return any(
+            period == "weekly"
+            and end
+            and -900 < end - now <= DAY
+            and (end - now > DAY - 900 or end <= now)
+            for _, period, _, end in rows
+        )
+
+    def read_openai():
+        raw = codex_usage()
+        try:
+            info = card_data(raw)
+        except (ValueError, KeyError, TypeError):
+            info = None
+        return {"rows": codex_windows(raw), "credits": info}
+
+    def openai_due(value):
+        return near(value["rows"]) or any(
+            e and 3 * DAY - 900 < e - now <= 3 * DAY
+            for _, e in (value["credits"] or {}).get("cards", [])
+        )
+
+    account = refresh("Codex", read_openai, openai_due)
+    all_rows = {}
+    if account:
+        all_rows["Codex"] = account["rows"]
+        info = account["credits"]
+        if info is not None:
+            down.pop("重置卡", None)
+            events.extend(card_alerts(info, now))
+            lines.append(
+                f"可用重置卡 {info['count']} 张"
+                + "".join(
+                    " · " + local(expires) + " 到期"
+                    for _, expires in info["cards"]
+                    if expires
+                )
+            )
+        else:
+            fail("重置卡")
+            lines.append("重置卡详情暂不可用")
+
+    def read_google():
+        try:
+            return {"rows": google_usage(), "device": False, "time": now}
+        except READ_ERRORS:
+            if "WATCH_GOOGLE_SNAPSHOT" not in os.environ:
+                raise
+            at, rows = read_snapshot(os.environ["WATCH_GOOGLE_SNAPSHOT"], now)
+            return {"rows": rows, "device": True, "time": at}
+
+    google = refresh(
+        "Antigravity", read_google, lambda g: g["device"] or near(g["rows"])
+    )
+    if google:
+        all_rows["Antigravity"] = google["rows"]
+        if google["device"]:
+            lines.append("Antigravity 来自设备快照 " + local(google["time"]))
+    # A previous schedule can still be useful when the account cannot be reached.
+    # Never label the last observed balance as live or assume the reset happened.
+    for name in ("Codex", "Antigravity"):
+        if name in all_rows or name not in data:
+            continue
+        old = data[name]
+        seen = old["value"].get("time", old["at"])
+        if 0 < now - seen < 7 * DAY:
+            for event, until, body in weekly_alerts(old["value"]["rows"], now):
+                events.append(
+                    (
+                        event,
+                        until,
+                        "上次记录（"
+                        + local(seen)
+                        + "），当前无法复核，时间可能变化。\n"
+                        + body,
+                    )
+                )
+    for rows in all_rows.values():
+        lines.append(summary(rows))
+        events.extend(weekly_alerts(rows, now))
+
+    for name, (url, parse, credit) in SOURCES.items():
+        channel = name + " 公开预告"
+        try:
+            result = parse(get_feed(url, state, now), now)
+            if result:
+                link, label, _ = result
+                weekly = summary(
+                    [r for r in all_rows.get(name, []) if r[1] == "weekly"]
+                )
+                body = "\n".join(
+                    s
+                    for s in [
+                        name + " 临时刷新预告",
+                        label,
+                        weekly,
+                        link,
+                        "来源 " + credit,
+                    ]
+                    if s
+                )
+                events.append((link, now + 14 * DAY, body))
+                lines.append(body)
+            else:
+                lines.append(name + " 暂无明确预告")
+            down.pop(channel, None)
+        except READ_ERRORS:
+            fail(channel)
+            lines.append(channel + " 暂不可用")
+
+    state["last_check"] = now
+    text = "北京时间 " + local(now) + "\n" + "\n".join(lines)
+    if report:
+        print(text)
+    if announce:
+        events.append(
+            (
+                "setup-v1",
+                now + 365 * DAY,
+                "AI 额度提醒已开启\n周刷新前 24 小时、重置卡到期前 72 小时提醒。\n"
+                + text,
+            )
+        )
+    if live:
+        save(state)
+        return deliver(state, events, now, send, save)
+    for _, _, body in events:
+        print(body)
+    return not failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--run", action="store_true", help="send due notifications")
+    mode.add_argument(
+        "--announce", action="store_true", help="also send one setup summary"
+    )
+    mode.add_argument(
+        "--inspect", action="store_true", help="show latest cached readings offline"
+    )
+    args = parser.parse_args()
+    os.umask(0o077)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (ROOT / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        if args.inspect:
+            print(
+                "上次检查",
+                local(state["last_check"]) if "last_check" in state else "无",
+            )
+            for name, entry in state.get("quota", {}).items():
+                value = entry["value"]
+                print(
+                    name, local(value.get("time", entry["at"])), summary(value["rows"])
+                )
+                if value.get("credits"):
+                    print("可用重置卡", value["credits"]["count"])
+                if value.get("device"):
+                    print("设备快照")
+            print("待恢复", list(state.get("failures", {})))
+            return
+        live = args.run or args.announce
+        if not check(state, time.time(), live, args.announce, not live):
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Read account quota and send due alerts
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/lib/ai-quota-watch/app
+EnvironmentFile=%h/.config/ai-quota-watch/runtime.env
+ExecStart=/usr/bin/python3 watch.py --run
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=yes
